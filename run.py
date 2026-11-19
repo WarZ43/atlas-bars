@@ -25,7 +25,7 @@ class TrajectoryNode(Node):
         self.arms = [Arm(urdf,side) for side in ('l','r')]
         
         self.torso = np.eye(4)
-        self.torso[:3,3] = [0., 0., 1.0]
+        self.torso[:3,3] = [0., 0., 2.0]
         q_arms = [0.5*(arm.lower + arm.upper) for arm in self.arms] #choose middle of joint range
         self.q = [np.array([0.] + list(q_a)) for q_a in q_arms]
         anchors = [self.torso @ self.arms[i].fkin(q_arms[i])[0] for i in range(2)]
@@ -79,9 +79,10 @@ class TrajectoryNode(Node):
             N = np.eye(16) - Ap @ A
 
             # Secondary task: move +/-4 cm along world y around the chosen start pose.
+            A = 0.15
             w = 2*np.pi/8
-            pd = self.start_torso[:3,3] + np.array([0., 0.04*np.sin(w*self.t), 0.])
-            vd = np.array([0., 0.04*w*np.cos(w*self.t), 0.])
+            pd = self.start_torso[:3,3] + np.array([0., A*np.sin(w*self.t), 0.])
+            vd = np.array([0., A*w*np.cos(w*self.t), 0.])
             reference = np.r_[vd + 5*ep(pd,TL[:3,3]), 5*eR(self.start_torso[:3,:3],TL[:3,:3])]
             B = np.column_stack((JL,np.zeros((6,8))))
             C = B @ N
