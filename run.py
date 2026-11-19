@@ -22,16 +22,19 @@ class TrajectoryNode(Node):
         self.names = [name for name,j in joints.items() if j.get('type') != 'fixed']
 
         # TODO choose a valid initial position for the robot and bars
-        self.torso = []
-        self.q = []
-        anchors = []
+        self.arms = [Arm(urdf,side) for side in ('l','r')]
+        
+        self.torso = np.eye(4)
+        self.torso[:3,3] = [0., 0., 1.0]
+        q_arms = [0.5*(arm.lower + arm.upper) for arm in self.arms] #choose middle of joint range
+        self.q = [np.array([0.] + list(q_a)) for q_a in q_arms]
+        anchors = [self.torso @ self.arms[i].fkin(q_arms[i])[0] for i in range(2)]
         #   self.torso: (4,4) initial world torso pose.
         #   self.q: [left, right], each (8,) in the order
         #           [grip, shz, shx, ely, elx, wry, wrx, wry2].
         #   anchors: [left, right] world hand poses (4,4) at grip angle zero.
 
         self.start_torso = self.torso.copy()
-        self.arms = [Arm(urdf,side) for side in ('l','r')]
         self.chains = [HandChain(arm,anchor) for arm,anchor in zip(self.arms,anchors)]
 
         T = np.eye(4)
@@ -56,6 +59,7 @@ class TrajectoryNode(Node):
 
         T,p,n,_ = self.chains[0].fkin(self.q[0])
         jacobian(T[:3,3],p,n)
+        self.ready = True
 
         self.create_timer(self.dt, self.update)
 

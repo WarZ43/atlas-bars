@@ -108,4 +108,9 @@ def jacobian(torso_position, joint_origins, joint_axes):
     """Return a finite NumPy array (6,8), all expressed in WORLD.
 
     """
-    raise NotImplementedError('Implement jacobian() in atlas_utils.py (6x8)')
+    #raise NotImplementedError('Implement jacobian() in atlas_utils.py (6x8)')
+    J = np.empty((6, 8))
+    J[:3] = np.cross(joint_axes, torso_position - joint_origins).T
+    J[3:] = joint_axes.T
+    return J
+
