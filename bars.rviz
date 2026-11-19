@@ -26,5 +26,5 @@ Visualization Manager:
       Class: rviz_default_plugins/Orbit
       Distance: 4.5
       Pitch: 0.2
-      Yaw: 0.8
+      Yaw: 0.0
       Focal Point: {X: 0, Y: 0, Z: 1.5}
