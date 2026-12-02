@@ -1,116 +1,102 @@
 """Forward arm FK for initialization; hand-rooted FK for the running task."""
 import xml.etree.ElementTree as ET
 import numpy as np
-from utils.TransformHelpers import Rotn as rotation, R_from_RPY
-
-SUFFIXES = ('shz', 'shx', 'ely', 'elx', 'wry', 'wrx', 'wry2')
-
-def origin(joint):
-    element = joint.find('origin')
-    T = np.eye(4)
-    if element is not None:
-        T[:3, 3] = np.fromstring(element.get('xyz', '0 0 0'), sep=' ')
-        r, p, y = np.fromstring(element.get('rpy', '0 0 0'), sep=' ')
-        T[:3, :3] = R_from_RPY(r, p, y)
-    return T
+from utils.TransformHelpers import Rotn as rotation
+from hw5code.KinematicChain import KinematicChain, JointType
 
 class Arm:
-    """Store the geometry of ONE arm, read from the existing Atlas URDF.
-
-    This class follows the original torso -> hand direction. Specify 'l' or 'r' as the side
-    """
-    def __init__(self, urdf, side):
-
+    """ pelvis->hand chain"""
+    def __init__(self, node, urdf, side):
+        # node: ROS node used by the course chain to receive /robot_description.
+        # urdf: path to the matching Atlas URDF file, used to read joint limits.
+        # side: 'l' for the left arm or 'r' for the right arm.
+        self.names = [
+            'back_bkz', 'back_bky', 'back_bkx',
+            f'{side}_arm_shz', f'{side}_arm_shx',
+            f'{side}_arm_ely', f'{side}_arm_elx',
+            f'{side}_arm_wry', f'{side}_arm_wrx', f'{side}_arm_wry2',
+        ]
+        self.chain = KinematicChain(node, 'pelvis', side + '_hand', self.names)
         joints = {j.get('name'): j for j in ET.parse(urdf).getroot().findall('joint')}
-
-
-        self.names = [side + '_arm_' + s for s in SUFFIXES]
-
-
-        self.shifts = [origin(joints[n]) for n in self.names]
-
-        self.axes = [np.fromstring(joints[n].find('axis').get('xyz'), sep=' ') for n in self.names]
-
         self.lower = np.array([float(joints[n].find('limit').get('lower')) for n in self.names])
         self.upper = np.array([float(joints[n].find('limit').get('upper')) for n in self.names])
 
     def fkin(self, q):
-        """Compute geometry at seven supplied joint angles (radians).
-
-        Returns:
-            T: (4,4) hand pose relative to utorso; maps hand coordinates
-               into torso coordinates.
-            points: (7,3) joint positions expressed in utorso.
-            axes: (7,3) joint rotation axes expressed in utorso.
-        """
+  
         q = np.asarray(q, dtype=float)
-        if q.shape != (7,):
-            raise ValueError('Expected seven joint angles')
-
+        if q.shape != (10,):
+            raise ValueError('Expected three back angles followed by seven arm angles')
         T = np.eye(4)
-        points, axes = [], []
-
-        for shift, axis, angle in zip(self.shifts, self.axes, q):
-            T = T @ shift
-
-            points.append(T[:3, 3].copy())
-            axes.append(T[:3, :3] @ axis)
-
+        points, axes, frames = [], [], []
+        for step in self.chain.chain:
+            T = T @ step.Tshift
+            if step.type == JointType.FIXED:
+                continue
+            if step.type != JointType.REVOLUTE:
+                raise ValueError('Expected revolute Atlas back/arm joints')
             turn = np.eye(4)
-            turn[:3, :3] = rotation(axis, angle)
+            turn[:3, :3] = rotation(step.nlocal, q[step.dof])
             T = T @ turn
-
-
-        return T, np.array(points), np.array(axes)
+            points.append(T[:3, 3].copy())
+            axes.append(T[:3, :3] @ step.nlocal)
+            frames.append(T.copy())
+        return T, np.array(points), np.array(axes), np.array(frames)
 
 
 class HandChain:
-    """Fixed bar -> free grip hinge -> reversed arm -> torso.
-
-    Coordinates stay [grip, shz, shx, ely, elx, wry, wrx, wry2].
-    Physical arm angles have the original URDF signs, despite reverse traversal.
-    """
+    """Anchored hand->torso"""
     def __init__(self, arm, anchor):
-        # The node chooses this world hand pose at zero grip angle.
+        # arm: the Arm object for this hand (its pelvis->hand geometry).
+        # anchor: 4x4 hand pose in world coordinates at zero grip angle;
+        #         rotation in [:3, :3], position in meters in [:3, 3].
         self.arm = arm
         self.anchor = np.array(anchor, dtype=float, copy=True)
-        self.lower = np.r_[-np.inf, arm.lower]
-        self.upper = np.r_[np.inf, arm.upper]
+        self.lower = np.r_[-np.inf, arm.lower[3:]]
+        self.upper = np.r_[np.inf, arm.upper[3:]]
 
-    def fkin(self, q):
-        """Return torso T, origins, signed axes, joint frames, all in WORLD.
-
-        Shapes: (4,4), (8,3), (8,3), (8,4,4). Indices match q, not
-        reverse traversal order. frames[i] locates joint i at this pose;
-        axes[i] already includes the reverse-chain sign. The grip axis is
-        world x, matching the displayed bars. All eight joints are revolute.
-        """
+    def fkin(self, q, back):
         q = np.asarray(q, dtype=float)
         if q.shape != (8,):
             raise ValueError('Expected grip angle followed by seven arm angles')
-        T = self.anchor.copy()
-        T[:3,:3] = rotation([1,0,0], q[0]) @ T[:3,:3]
-        points = np.empty((8,3))
-        axes = np.empty((8,3))
-        frames = np.empty((8,4,4))
-        points[0], axes[0], frames[0] = T[:3,3], [1,0,0], T
-        for i in range(6,-1,-1):
-            points[i+1] = T[:3,3]
-            axes[i+1] = -T[:3,:3] @ self.arm.axes[i]
-            frames[i+1] = T
-            turn = np.eye(4)
-            turn[:3,:3] = rotation(self.arm.axes[i], -q[i+1])
-            T = T @ turn @ np.linalg.inv(self.arm.shifts[i])
-        return T, points, axes, frames
+        T_PH, _, axes_P, frames_P = self.arm.fkin(np.r_[back, q[1:]])
+        T_WH = self.anchor.copy()
+        T_WH[:3, :3] = rotation([1, 0, 0], q[0]) @ T_WH[:3, :3]
+        T_WP = T_WH @ np.linalg.inv(T_PH)
+        T_WT = T_WP @ frames_P[2]
+        points = np.empty((8, 3))
+        axes = np.empty((8, 3))
+        frames = np.empty((8, 4, 4))
+        points[0], axes[0], frames[0] = T_WH[:3, 3], [1, 0, 0], T_WH
+        for i in range(7):
+            frames[i+1] = T_WP @ frames_P[i+3]
+            points[i+1] = frames[i+1, :3, 3]
+            axes[i+1] = -T_WP[:3, :3] @ axes_P[i+3]
+        return T_WT, points, axes, frames
 
 
 def jacobian(torso_position, joint_origins, joint_axes):
     """Return a finite NumPy array (6,8), all expressed in WORLD.
 
     """
-    #raise NotImplementedError('Implement jacobian() in atlas_utils.py (6x8)')
     J = np.empty((6, 8))
     J[:3] = np.cross(joint_axes, torso_position - joint_origins).T
     J[3:] = joint_axes.T
     return J
 
+
+def full_jacobian(T_WP, tips, frames, axes, side):
+    """Hand-to-hand from side ('l' or 'r'), including the back joints down to pelvis.
+    Return (Jr, Jt), each (6, 17), expressed in world coordinates:
+    Jr: free-hand velocity; Jt: upper-torso velocity (linear xyz, then angular xyz).
+    Columns: back(3), left arm(7), right arm(7).
+    """
+    raise NotImplementedError('Partner: implement full_jacobian')
+
+
+def jacobian_without_back(T_WP, tips, frames, axes, side):
+    """Hand-to-hand from side ('l' or 'r'), excluding the back joints to pelvis.
+    Return (Jr, Jt), each (6, 14), expressed in world coordinates:
+    Jr: free-hand velocity; Jt: upper-torso velocity (linear xyz, then angular xyz).
+    Columns: left arm(7), right arm(7).
+    """
+    raise NotImplementedError('Partner: implement jacobian_without_back')

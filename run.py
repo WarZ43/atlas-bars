@@ -9,7 +9,7 @@ from geometry_msgs.msg import TransformStamped, Point, Vector3, Quaternion
 from std_msgs.msg import Header, ColorRGBA
 from tf2_ros import TransformBroadcaster
 from visualization_msgs.msg import Marker, MarkerArray
-from atlas_utils import Arm, HandChain, origin, jacobian
+from atlas_utils import Arm, HandChain, jacobian
 from utils.TransformHelpers import Transform_from_Rp, ep, eR
 
 
@@ -22,14 +22,19 @@ class TrajectoryNode(Node):
         self.names = [name for name,j in joints.items() if j.get('type') != 'fixed']
 
         # Raised arms with bent elbows; bar anchors are computed from these hands.
-        self.arms = [Arm(urdf,side) for side in ('l','r')]
+        self.arms = [Arm(self,urdf,side) for side in ('l','r')]
         
         self.torso = np.eye(4)
         self.torso[:3,3] = [0., 0., 1.6]
         q_arms = [np.array([0., 1.0, 1.57, 1.1, 0., 0., 0.]),
                   np.array([0., -1.0, 1.57, -1.1, 0., 0., 0.])]
         self.q = [np.array([0.] + list(q_a)) for q_a in q_arms]
-        anchors = [self.torso @ self.arms[i].fkin(q_arms[i])[0] for i in range(2)]
+        self.back = np.zeros(3)  # Hold back yaw/pitch/roll fixed for this task.
+        anchors = []
+        for arm, q_arm in zip(self.arms, q_arms):
+            T_PH, _, _, frames = arm.fkin(np.r_[self.back, q_arm])
+            T_WP = self.torso @ np.linalg.inv(frames[2])
+            anchors.append(T_WP @ T_PH)
         #   self.torso: (4,4) initial world torso pose.
         #   self.q: [left, right], each (8,) in the order
         #           [grip, shz, shx, ely, elx, wry, wrx, wry2].
@@ -38,10 +43,7 @@ class TrajectoryNode(Node):
         self.start_torso = self.torso.copy()
         self.chains = [HandChain(arm,anchor) for arm,anchor in zip(self.arms,anchors)]
 
-        T = np.eye(4)
-        for name in ('back_bkz','back_bky','back_bkx'):
-            T = T @ origin(joints[name])
-        self.pelvis_offset = T[:3,3]
+        self.pelvis_offset = frames[2, :3, 3].copy()  # Pelvis->torso from FK above.
         self.pubjoint = self.create_publisher(JointState, '/joint_states', 10)
         self.pubbar = self.create_publisher(MarkerArray, '/bars', 10)
         self.broadcaster = TransformBroadcaster(self)
@@ -58,7 +60,7 @@ class TrajectoryNode(Node):
             self.bars.markers.append(bar)
 
 
-        T,p,n,_ = self.chains[0].fkin(self.q[0])
+        T,p,n,_ = self.chains[0].fkin(self.q[0], self.back)
         jacobian(T[:3,3],p,n)
         self.ready = True
 
@@ -67,8 +69,8 @@ class TrajectoryNode(Node):
     def update(self):
         if self.ready:
             # Forward kinematics and torso Jacobian from each anchored hand.
-            TL,pL,nL,_ = self.chains[0].fkin(self.q[0])
-            TR,pR,nR,_ = self.chains[1].fkin(self.q[1])
+            TL,pL,nL,_ = self.chains[0].fkin(self.q[0], self.back)
+            TR,pR,nR,_ = self.chains[1].fkin(self.q[1], self.back)
             JL = jacobian(TL[:3,3],pL,nL)
             JR = jacobian(TR[:3,3],pR,nR)
 
@@ -94,14 +96,14 @@ class TrajectoryNode(Node):
                    for a,c in zip(q,self.chains)):
                 raise ValueError('Joint angle outside its limits')
             self.q = q
-            self.torso = self.chains[0].fkin(self.q[0])[0]
+            self.torso = self.chains[0].fkin(self.q[0], self.back)[0]
             self.t += self.dt
 
         # Publish the physical joints (the two virtual grip angles are not URDF joints).
         stamp = self.get_clock().now().to_msg()
         values = dict.fromkeys(self.names,0.)
         for arm,q in zip(self.arms,self.q):
-            values.update(zip(arm.names,map(float,q[1:])))
+            values.update(zip(arm.names,map(float,np.r_[self.back, q[1:]])))
         self.pubjoint.publish(JointState(header=Header(stamp=stamp), name=self.names,
                                         position=[values[name] for name in self.names]))
         transform = TransformStamped(header=Header(stamp=stamp,frame_id='world'), child_frame_id='pelvis')
