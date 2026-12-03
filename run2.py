@@ -29,18 +29,19 @@ class TrajectoryNode(Node):
 
         # choose the starting pose and next bar
         self.arms = [Arm(self, urdf, side) for side in ('l', 'r')]
-        self.q = np.array([0., 0., 0.,
-                           0., 1.0, 1.57, 1.1, 0., 0., 0.,
-                           0., -1.0, 1.57, -1.1, 0., 0., 0.])
+        self.q0 = np.array([0., 0., 0.,
+                           0., 1.0, 1.3, 1.0, 0., 0., 0.,
+                           0., -1.0, 1.3, -1.0, 0., 0., 0.])
+        self.q = self.q0.copy()
         # back_bkz, back_bky, back_bkx, l_arm_shz, l_arm_shx, l_arm_ely, l_arm_elx, l_arm_wry, l_arm_wrx, l_arm_wry2, r_arm_shz, r_arm_shx, r_arm_ely, r_arm_elx, r_arm_wry, r_arm_wrx, r_arm_wry2
         T_PH, _, _, frames = self.arms[0].fkin(self.q[:10]) # pelvis->left hand transform
         self.anchor = np.linalg.inv(frames[2]) @ T_PH # initial left-hand orientation relative to torso
         self.anchor[:3, 3] = self.bar_positions[0] # use first bar's pose
         self.target = self.bar_positions[1]
-        self.alpha, self.beta = 0.5, 0.5  #  reaching / torso-up weights
-        self.gamma = 5.0  # Error-correction gain.
-        self.omega = None       # bar angular speed (rad/s).
-        self.theta_reset = None  # positive reset angle magnitude (radians).
+        self.alpha, self.beta = 1, 1  #  reaching / torso-up weights
+        self.gamma = 4.0  # Error-correction gain.
+        self.omega = -0.8       # bar angular speed (rad/s).
+        self.theta_reset = 0.8  # positive reset angle magnitude (radians).
         self.pubjoint = self.create_publisher(JointState, '/joint_states', 10)
         self.pubbar = self.create_publisher(MarkerArray, '/bars', 10)
         self.broadcaster = TransformBroadcaster(self)
@@ -62,6 +63,7 @@ class TrajectoryNode(Node):
     def update(self):
         # reset after certain theta
         if abs(self.omega*self.t) >= self.theta_reset:
+            self.q = self.q0.copy()
             self.t = 0.
 
         # get two pelvis -> hand chains

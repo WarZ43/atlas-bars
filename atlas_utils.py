@@ -76,7 +76,6 @@ class HandChain:
 
 def jacobian(torso_position, joint_origins, joint_axes):
     """Return a finite NumPy array (6,8), all expressed in WORLD.
-
     """
     J = np.empty((6, 8))
     J[:3] = np.cross(joint_axes, torso_position - joint_origins).T
@@ -90,7 +89,12 @@ def full_jacobian(T_WP, tips, frames, axes, side):
     Jr: free-hand velocity; Jt: upper-torso velocity (linear xyz, then angular xyz).
     Columns: back(3), left arm(7), right arm(7).
     """
-    raise NotImplementedError('Partner: implement full_jacobian')
+    Jr_without_back, Jt_without_back = jacobian_without_back(T_WP, tips, frames, axes, side)
+    Jr = np.zeros((6, 17))
+    Jt = np.zeros((6, 17))
+    Jr[:, 3:] = Jr_without_back
+    Jt[:, 3:] = Jt_without_back
+    return Jr, Jt
 
 
 def jacobian_without_back(T_WP, tips, frames, axes, side):
@@ -99,4 +103,29 @@ def jacobian_without_back(T_WP, tips, frames, axes, side):
     Jr: free-hand velocity; Jt: upper-torso velocity (linear xyz, then angular xyz).
     Columns: left arm(7), right arm(7).
     """
-    raise NotImplementedError('Partner: implement jacobian_without_back')
+    s = 0 if side == 'l' else 1          # anchored (fixed) hand index; free hand is (1-s)
+    R, p = T_WP[:3, :3], T_WP[:3, 3]     # upper-torso R and p
+
+    x_T = R @ frames[s][2][:3, 3] + p    # upper-torso origin in world
+    x_H = R @ tips[1-s][:3, 3] + p       # free hand origin in world
+
+    Jr = np.zeros((6, 14))
+    Jt = np.zeros((6, 14))
+    for i in range(7):
+        # Anchored arm: the hand is fixed, so a positive step in this joint
+        # rotates everything proximal to it (torso, free arm) about -axis.
+        axis = R @ axes[s][i+3]          # arm joint rotation axis
+        pos = R @ frames[s][i+3][:3, 3] + p # arm joint position in world
+        column = 7*s + i
+        Jt[:3, column] = -np.cross(axis, x_T - pos)
+        Jt[3:, column] = -axis
+        Jr[:3, column] = -np.cross(axis, x_H - pos)
+        Jr[3:, column] = -axis
+
+        # Free arm: rotates only the free hand (distal), about +axis.
+        axis = R @ axes[1-s][i+3]
+        pos = R @ frames[1-s][i+3][:3, 3] + p
+        column = 7*(1-s) + i
+        Jr[:3, column] = np.cross(axis, x_H - pos)
+        Jr[3:, column] = axis
+    return Jr, Jt
