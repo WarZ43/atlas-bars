@@ -128,4 +128,7 @@ def jacobian_without_back(T_WP, tips, frames, axes, side):
         column = 7*(1-s) + i
         Jr[:3, column] = np.cross(axis, x_H - pos)
         Jr[3:, column] = axis
+    # lock wry2 for both hands
+    Jr[:, [6, 13]] = 0.
+    Jt[:, [6, 13]] = 0.
     return Jr, Jt

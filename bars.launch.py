@@ -38,6 +38,26 @@ def generate_launch_description():
         robot_description = file.read()
 
 
+    # Bar centers for the two-hand starting pose.
+    bars = [[0.41258345819074993, 0.5920620245909214, 2.202803750728528],
+            [0.41258345819074993, -0.5920620245909214, 2.202803750728528]]
+
+    # Fixed URDF links, like the homework obstacles.
+    bar_description = '<robot name="bars"><link name="world"/>'
+    for i, (x, y, z) in enumerate(bars):
+        bar_description += f'''
+  <joint name="attach_bar{i}" type="fixed">
+    <parent link="world"/><child link="bar{i}"/>
+    <origin xyz="{x} {y} {z}" rpy="0 1.5707963267948966 0"/>
+  </joint>
+  <link name="bar{i}">
+    <visual>
+      <geometry><cylinder radius="0.0175" length="0.8"/></geometry>
+      <material name="gold{i}"><color rgba="0.9 0.65 0.1 1"/></material>
+    </visual>
+  </link>'''
+    bar_description += '</robot>'
+
     ######################################################################
     # PREPARE THE LAUNCH ELEMENTS
 
@@ -48,6 +68,13 @@ def generate_launch_description():
         executable = 'robot_state_publisher',
         output     = 'screen',
         parameters = [{'robot_description': robot_description}])
+
+    node_bars = Node(
+        name       = 'bar_state_publisher',
+        package    = 'robot_state_publisher',
+        executable = 'robot_state_publisher',
+        parameters = [{'robot_description': bar_description}],
+        remappings = [('robot_description', 'bars_description')])
 
     # Configure a node for RVIZ
     node_rviz = Node(
@@ -60,7 +87,8 @@ def generate_launch_description():
     
     # Configure a node for the joint trajectory
     node_trajectory = ExecuteProcess(
-        cmd        = ['/usr/bin/python3', os.path.join(project, 'run.py')],
+        cmd        = ['/usr/bin/python3', os.path.join(project, 'run.py'),
+                      '--ros-args', '-p', 'bar_positions:=' + str([v for bar in bars for v in bar])],
         output     = 'screen')
 
 
@@ -69,6 +97,7 @@ def generate_launch_description():
     return LaunchDescription([
         # Start the robot_state_publisher, RVIZ, and the trajectory.
         node_robot_state_publisher,
+        node_bars,
         node_rviz,
         node_trajectory,
     ])

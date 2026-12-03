@@ -39,11 +39,13 @@ Visualization Manager:
     Description Topic:
       Value: /robot_description
       Durability Policy: Transient Local
-  - Class: rviz_default_plugins/MarkerArray
+  - Class: rviz_default_plugins/RobotModel
     Name: Bars
     Value: true
-    Topic:
-      Value: /bars
+    Description Source: Topic
+    Description Topic:
+      Value: /bars_description
+      Durability Policy: Transient Local
   Enabled: true
   Global Options:
     Background Color: 48; 48; 48
