@@ -125,8 +125,8 @@ def jacobian_without_back(T_WP, tips, frames, axes, side):
     for i in range(7):
         # Anchored arm: the hand is fixed, so a positive step in this joint
         # rotates everything proximal to it (torso, free arm) about -axis.
-        axis = R @ axes[s][i+3]          # arm joint rotation axis
-        pos = R @ frames[s][i+3][:3, 3] + p # arm joint position in world
+        axis = R @ axes[s][i+3]              # arm joint rotation axis
+        pos = R @ frames[s][i+3][:3, 3] + p  # arm joint position in world
         column = 7*s + i
         Jt[:3, column] = -np.cross(axis, x_T - pos)
         Jt[3:, column] = -axis
