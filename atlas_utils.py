@@ -84,17 +84,28 @@ def jacobian(torso_position, joint_origins, joint_axes):
 
 
 def full_jacobian(T_WP, tips, frames, axes, side):
-    """Hand-to-hand from side ('l' or 'r'), including the back joints down to pelvis.
-    Return (Jr, Jt), each (6, 17), expressed in world coordinates:
-    Jr: free-hand velocity; Jt: upper-torso velocity (linear xyz, then angular xyz).
-    Columns: back(3), left arm(7), right arm(7).
+    """Return world-frame hand, torso, pelvis Jacobians (Jr, Jt, Jp), each 6x17.
+    Columns: back(3), left arm(7), right arm(7). Side is the anchored hand.
     """
-    Jr_without_back, Jt_without_back = jacobian_without_back(T_WP, tips, frames, axes, side)
+    Jr_arm, Jt_arm = jacobian_without_back(T_WP, tips, frames, axes, side)
     Jr = np.zeros((6, 17))
     Jt = np.zeros((6, 17))
-    Jr[:, 3:] = Jr_without_back
-    Jt[:, 3:] = Jt_without_back
-    return Jr, Jt
+    Jp = np.zeros((6, 17))
+    # Back motion moves the pelvis, not the torso or free hand relative to the anchor.
+    Jr[:, 3:] = Jr_arm
+    Jt[:, 3:] = Jt_arm
+
+    s = 0 if side == 'l' else 1
+    R, p = T_WP[:3, :3], T_WP[:3, 3]
+    for i in range(10):
+        axis = R @ axes[s][i]
+        pos = R @ frames[s][i][:3, 3] + p
+        column = i if i < 3 else i + 7*s
+        Jp[:3, column] = -np.cross(axis, p - pos)
+        Jp[3:, column] = -axis
+    # lock the anchored wrx
+    Jp[:, 8+7*s] = 0.
+    return Jr, Jt, Jp
 
 
 def jacobian_without_back(T_WP, tips, frames, axes, side):
@@ -104,7 +115,7 @@ def jacobian_without_back(T_WP, tips, frames, axes, side):
     Columns: left arm(7), right arm(7).
     """
     s = 0 if side == 'l' else 1          # anchored (fixed) hand index; free hand is (1-s)
-    R, p = T_WP[:3, :3], T_WP[:3, 3]     # upper-torso R and p
+    R, p = T_WP[:3, :3], T_WP[:3, 3]     # pelvis rotation and position in world
 
     x_T = R @ frames[s][2][:3, 3] + p    # upper-torso origin in world
     x_H = R @ tips[1-s][:3, 3] + p       # free hand origin in world
@@ -128,7 +139,7 @@ def jacobian_without_back(T_WP, tips, frames, axes, side):
         column = 7*(1-s) + i
         Jr[:3, column] = np.cross(axis, x_H - pos)
         Jr[3:, column] = axis
-    # lock wry2 for both hands
-    Jr[:, [6, 13]] = 0.
-    Jt[:, [6, 13]] = 0.
+    # lock the anchored wrx
+    Jr[:, 5+7*s] = 0.
+    Jt[:, 5+7*s] = 0.
     return Jr, Jt
