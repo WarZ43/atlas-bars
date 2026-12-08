@@ -83,8 +83,8 @@ class TrajectoryNode(Node):
         self.gamma_reach = 20.0       # reaching correction
         self.gamma_pelvis = 3.0       # upright and height correction
         self.swing_period = 8.0       # seconds for a full back-and-forth swing
-        self.ydist_safe = 0.30        # elbow collision threshold
-        self.gamma_elbow = 5.0        # elbow collision gain
+        self.dist_safe = 0.70         # elbow collision threshold
+        self.gamma_elbow = 4.0        # elbow collision gain
         self.w_elbow = 1.5            # elbow collision weight
         self.pubjoint = self.create_publisher(JointState, '/joint_states', 10)
         self.broadcaster = TransformBroadcaster(self)
@@ -188,10 +188,10 @@ class TrajectoryNode(Node):
             rows = [np.sqrt(self.beta)*Ju, np.sqrt(self.w_torso_upgright)*Jtu, np.sqrt(self.phi)*Jp[2:3, :]]
             rhs  = [np.sqrt(self.beta)*vu, np.sqrt(self.w_torso_upgright)*vt, np.sqrt(self.phi)*np.array([vz])]
             for elbow_side in range(2):
-                y_dist, row = elbow_clearance(T_WP, frames, axes, Jt, side, elbow_side)
-                if y_dist < self.ydist_safe:
+                dist, row = elbow_clearance(T_WP, frames, axes, Jt, side, elbow_side)
+                if dist < self.dist_safe:
                     rows.append(np.sqrt(self.w_elbow)*row[None, :])
-                    rhs.append(np.sqrt(self.w_elbow)*np.array([self.gamma_elbow*(self.ydist_safe - y_dist)]))
+                    rhs.append(np.sqrt(self.w_elbow)*np.array([self.gamma_elbow*(self.dist_safe - dist)]))
             A = np.vstack(rows)
             b = np.concatenate(rhs)
 
