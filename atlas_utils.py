@@ -74,6 +74,40 @@ class HandChain:
         return T_WT, points, axes, frames
 
 
+def elbow_clearance(T_WP, frames, axes, Jt, anchor_side, elbow_side, k=2):
+    """Lateral clearance y_dist of elbow_side's elbow from the torso midplane, and dy_dist/dq (17,).
+    anchor_side: anchored hand ('l'/'r'); elbow_side: 0 left arm, 1 right arm;
+    k: arm-joint index of the elbow (ely = 2).
+    """
+    a = 0 if anchor_side == 'l' else 1
+    R, p = T_WP[:3, :3], T_WP[:3, 3]
+    x_T = R @ frames[a][2][:3, 3] + p
+    x_E = R @ frames[elbow_side][k+3][:3, 3] + p
+    R_T = R @ frames[a][2][:3, :3]
+    n = np.array([0., 1., 0.]) if elbow_side == 0 else np.array([0., -1., 0.])
+    n_W = R_T @ n
+    d = x_E - x_T
+
+    JE = np.zeros((3, 17))
+    for i in range(7):                                # anchored arm: everything torso-side rotates about -axis
+        if i == 5 or (elbow_side == a and i < k):     # locked wrx; shoulder joints don't move elbow
+            continue
+        axis = R @ axes[a][i+3]
+        pos = R @ frames[a][i+3][:3, 3] + p
+        JE[:, 3+7*a+i] = -np.cross(axis, x_E - pos)
+    if elbow_side != a:                               # free arm: joints swing the elbow about +axis
+        for i in range(k):
+            axis = R @ axes[elbow_side][i+3]
+            pos = R @ frames[elbow_side][i+3][:3, 3] + p
+            JE[:, 3+7*elbow_side+i] = np.cross(axis, x_E - pos)
+
+    y_dist = n_W @ d
+    #dist = np.linalg.norm(d)
+    row = n_W @ (JE - Jt[:3]) - np.cross(d, n_W) @ Jt[3:]
+    #u = dist / s
+    #row = u @ (JE - Jt[:3])
+    return y_dist, row
+
 def jacobian(torso_position, joint_origins, joint_axes):
     """Return a finite NumPy array (6,8), all expressed in WORLD.
     """

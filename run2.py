@@ -7,7 +7,7 @@ from sensor_msgs.msg import JointState
 from geometry_msgs.msg import TransformStamped
 from std_msgs.msg import Header
 from tf2_ros import TransformBroadcaster
-from atlas_utils import Arm, full_jacobian
+from atlas_utils import Arm, full_jacobian, elbow_clearance
 from utils.TransformHelpers import Transform_from_Rp, Rotx
 
 
@@ -58,7 +58,7 @@ class TrajectoryNode(Node):
         scenario = self.declare_parameter('scenario', 'normal').value
         self.bar_positions = np.array(make_bars(scenario))
 
-        self.grip_offset = 0.1  # meters along each bar: left +x, right -x
+        self.grip_offset = 0.10  # meters along each bar: left +x, right -x
         self.hand_offsets = np.array([[self.grip_offset, 0., 0.],
                                       [-self.grip_offset, 0., 0.]])
 
@@ -78,11 +78,14 @@ class TrajectoryNode(Node):
         self.target = self.bar_positions[self.target_bar] + self.hand_offsets[1-self.anchor_hand]
         self.swing_start = 0.
         self.beta, self.phi = 1.5, 1  # pelvis-up / height weights
+        self.w_torso_upgright = 0.05  # torso upright weight
         self.L = 1.6  # desired pelvis hanging length below the bar (meters)
-        self.gamma_reach = 20.0  # reaching correction
-        self.gamma_pelvis = 3.0  # upright and height correction
-        self.swing_period = 8.0  # seconds for a full back-and-forth swing
-        self.min_elbow_torso_ydist = 0.1
+        self.gamma_reach = 20.0       # reaching correction
+        self.gamma_pelvis = 3.0       # upright and height correction
+        self.swing_period = 8.0       # seconds for a full back-and-forth swing
+        self.ydist_safe = 0.30        # elbow collision threshold
+        self.gamma_elbow = 5.0        # elbow collision gain
+        self.w_elbow = 1.5            # elbow collision weight
         self.pubjoint = self.create_publisher(JointState, '/joint_states', 10)
         self.broadcaster = TransformBroadcaster(self)
 
@@ -182,10 +185,15 @@ class TrajectoryNode(Node):
             damping = 0.1
             J = Jr[:3, :]
             # torso upright has weight 0.05
-            A = np.vstack((np.sqrt(self.beta)*Ju, np.sqrt(0.05)*Jtu,
-                           np.sqrt(self.phi)*Jp[2, :]))
-            b = np.r_[np.sqrt(self.beta)*vu, np.sqrt(0.05)*vt,
-                      np.sqrt(self.phi)*vz]
+            rows = [np.sqrt(self.beta)*Ju, np.sqrt(self.w_torso_upgright)*Jtu, np.sqrt(self.phi)*Jp[2:3, :]]
+            rhs  = [np.sqrt(self.beta)*vu, np.sqrt(self.w_torso_upgright)*vt, np.sqrt(self.phi)*np.array([vz])]
+            for elbow_side in range(2):
+                y_dist, row = elbow_clearance(T_WP, frames, axes, Jt, side, elbow_side)
+                if y_dist < self.ydist_safe:
+                    rows.append(np.sqrt(self.w_elbow)*row[None, :])
+                    rhs.append(np.sqrt(self.w_elbow)*np.array([self.gamma_elbow*(self.ydist_safe - y_dist)]))
+            A = np.vstack(rows)
+            b = np.concatenate(rhs)
 
             # reach first; N leaves only joint motion that does not move the free hand
             qdot = J.T @ np.linalg.solve(J @ J.T + damping**2*np.eye(3), vr)
@@ -193,7 +201,7 @@ class TrajectoryNode(Node):
             B = A @ N
             # subtract what the reaching command already does for the secondary tasks
             qdot += N @ B.T @ np.linalg.solve(
-                B @ B.T + damping**2*np.eye(7), b - A @ qdot)
+                B @ B.T + damping**2*np.eye(B.shape[0]), b - A @ qdot)
             
             # keep only the three back joints inside their limits
             '''
@@ -201,42 +209,6 @@ class TrajectoryNode(Node):
             upper = (self.arms[0].upper[:3]-self.q[:3])/self.dt
             qdot[:3] = np.clip(qdot[:3], lower, upper)
             '''
-            
-            #'''
-            # slight improvement
-            # back, left arm, right arm
-            lowers = np.r_[self.arms[0].lower, self.arms[1].lower[3:]]
-            uppers = np.r_[self.arms[0].upper, self.arms[1].upper[3:]]
-            mids, ranges = (uppers + lowers) / 2, uppers - lowers
-            qdot_post = -0.6 * (self.q-mids) / ranges    # small gain
-            qdot += N @ qdot_post
-            #'''
-            
-            '''
-            # slight improvement in some cases
-            # elbow/wrist lateral clearance, one constraint per point
-            k_c = 8
-            margin = 0.1
-            for a in range(2):
-                sgn = 1. if a == 0 else -1.            # left arm is +y in the torso frame
-                T_T = frames[a][2]                     # torso frame in the pelvis frame
-                k, y_min = 5, self.min_elbow_torso_ydist
-                pt = frames[a][k][:3, 3]
-                g = sgn * T_T[:3, 1] @ (pt - T_T[:3, 3])
-                grad = np.zeros(17)
-                for i in range(3, k):
-                    d = np.cross(axes[a][i], pt - frames[a][i][:3, 3])
-                    grad[7*a + i] = sgn * T_T[:3, 1] @ d
-                rate = grad @ qdot
-                rhs = -k_c * (g - y_min)           # required minimum rate of change of g
-                #if g - y_min < margin and rate < rhs and grad @ grad > 1e-9:
-                #    qdot += grad * (rhs - rate) / (grad @ grad)   # smallest change that satisfies it
-                T_T = frames[a][2]
-                p_T = T_T[:3, :3].T @ (frames[a][k][:3, 3] - T_T[:3, 3])
-                self.get_logger().info(f'g arm{a} pt{k}: {g:.3f}', throttle_duration_sec=0.5)
-                self.get_logger().info(f'arm{a} pt{k} torso-frame xyz: {p_T}', throttle_duration_sec=0.5)
-            '''
-            
 
         stamp = self.get_clock().now().to_msg()
         # q already has back, left arm, right arm in the same order as names
