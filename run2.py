@@ -195,9 +195,10 @@ class TrajectoryNode(Node):
             A = np.vstack(rows)
             b = np.concatenate(rhs)
 
-            # reach first; N leaves only joint motion that does not move the free hand
-            qdot = J.T @ np.linalg.solve(J @ J.T + damping**2*np.eye(3), vr)
-            N = np.eye(17) - np.linalg.pinv(J, rcond=1e-8) @ J
+            # use the same damped inverse for reaching and the approximate null space
+            Jinv = J.T @ np.linalg.solve(J @ J.T + damping**2*np.eye(3), np.eye(3))
+            qdot = Jinv @ vr
+            N = np.eye(17) - Jinv @ J
             B = A @ N
             # subtract what the reaching command already does for the secondary tasks
             qdot += N @ B.T @ np.linalg.solve(
